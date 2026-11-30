@@ -113,15 +113,21 @@ fn landlock(
         "/system",
         "/apex",
         "/vendor",
-        // systemd-resolved's resolv.conf: else DNS asks public resolvers.
-        "/run/systemd/resolve",
     ];
+    // resolv.conf's folder where its manager rewrites it (systemd-resolved,
+    // NetworkManager, resolvconf, netconfig: under /run), else DNS asks
+    // public resolvers, which a network may block.
+    let dns = std::fs::canonicalize("/etc/resolv.conf").ok();
+    let dns = dns.as_deref().and_then(Path::parent);
+    let dns =
+        dns.filter(|d| d.starts_with("/run") && d.components().count() > 2);
     let s = Ruleset::default()
         .handle_access(AccessFs::from_all(abi))?
         .scope(Scope::from_all(abi))?
         .create()?
         .add_rules(path_beneath_rules(&own, AccessFs::from_all(abi)))?
         .add_rules(path_beneath_rules(system, AccessFs::from_read(abi)))?
+        .add_rules(path_beneath_rules(dns, AccessFs::from_read(abi)))?
         .add_rules(path_beneath_rules(certs(), AccessFs::from_read(abi)))?
         .add_rules(path_beneath_rules(unix, AccessFs::ResolveUnix))?
         .restrict_self()?;
@@ -237,6 +243,9 @@ mod tests {
             rx.end().await.unwrap();
             srv.await.unwrap();
         });
+        // DNS as the system has it: stat is not confined, a read is.
+        let dns = Path::new("/etc/resolv.conf");
+        assert!(!dns.exists() || fs::read(dns).is_ok(), "resolv.conf");
         assert!(fs::read(crate::versions(dir).join("x")).is_ok(), "v/");
         assert!(fs::write(dir.join("net/peers"), b"").is_ok(), "net/");
         assert!(fs::read(dir.join("key")).is_err(), "the key file");

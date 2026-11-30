@@ -158,6 +158,9 @@ own). On Android it is one process.
 | irnet: HPKE PSK mode over X-Wing, bound to the TLS session | TLS broken, one RNG rigged |
 | each version an age file to a store key | everything above |
 
+Devices meet through the lab's relays as chatir does: homed on
+irpush.cxn.center, on the next while it does not answer, each dialed
+(`PASA_RELAY`: your own alone).
 Relays see addresses, endpoint ids, when and how much. A wake is an
 empty message sealed by [pushir](https://github.com/cablab-ucf/pushir):
 lost or forged, it costs a sync.
