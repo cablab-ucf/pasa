@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 [dependencies]
 anyhow = "1"
 jni = "0.22"
+# Android's context, for iroh to read the network's DNS servers (as chatir).
+ndk-context = "0.1"
 pasa = { path = "..", default-features = false, features = ["sync"] }
 # org.pushir.Native, for the shared push connection (android/pushir).
 pushir = { git = "https://github.com/cablab-ucf/pushir", rev = "3b3e6ae1211259990a479455fed95d47a92c6e92", features = ["jni"] }

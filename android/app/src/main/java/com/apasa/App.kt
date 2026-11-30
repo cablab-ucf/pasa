@@ -27,6 +27,8 @@ fun broker(c: Context, on: Boolean) = c.packageManager.setComponentEnabledSettin
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Before any connection; a failure costs only DNS as the network has it.
+        runCatching { Native.context(this) }
         broker(this, syncOn(this))
         if (syncOn(this)) push(this)
     }

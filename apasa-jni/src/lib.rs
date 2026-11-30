@@ -6,7 +6,7 @@ extern crate pushir;
 
 use anyhow::Context;
 use jni::errors::ThrowRuntimeExAndDefault as Throw;
-use jni::objects::{JByteArray, JClass, JString};
+use jni::objects::{JByteArray, JClass, JObject, JString};
 use jni::sys::jlong;
 use jni::{Env, EnvUnowned};
 use pasa::{Store, sync};
@@ -73,6 +73,28 @@ fn report(r: Vec<(String, anyhow::Result<usize>)>) -> String {
         Err(e) => format!("{w}: {e:#}"),
     };
     r.into_iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
+/// Android's context for native code, once, from `App.onCreate`: through it
+/// iroh and pushir ask the network's DNS servers. Without it they ask public
+/// resolvers, which a network (a campus) may block: no relay, no sync.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_apasa_Native_context<'l>(
+    mut env: EnvUnowned<'l>,
+    _: JClass<'l>,
+    ctx: JObject<'l>,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    static SET: AtomicBool = AtomicBool::new(false);
+    run(&mut env, |e| {
+        if !SET.swap(true, SeqCst) {
+            let (vm, g) = (e.get_java_vm()?, e.new_global_ref(&ctx)?);
+            let (vm, g) = (vm.get_raw().cast(), g.into_raw().cast());
+            // Set once (SET), to a global reference never freed.
+            unsafe { ndk_context::initialize_android_context(vm, g) };
+        }
+        Ok(())
+    })
 }
 
 #[unsafe(no_mangle)]
