@@ -273,18 +273,22 @@ pub fn set_mailbox(dir: &Path, id: PublicKey) -> Result<()> {
     write(&net(dir).join("mailbox"), l.to_string().as_bytes())
 }
 
-fn relay() -> Result<RelayUrl> {
+/// `PASA_RELAY`, or none: the lab's, as chatir and pairir meet there (homed
+/// on the first, the next joining while it does not answer).
+fn relay() -> Result<Option<RelayUrl>> {
     match std::env::var("PASA_RELAY") {
         Ok(r) => r
             .parse()
+            .map(Some)
             .ok()
             .with_context(|| format!("PASA_RELAY: {r} is no relay's url")),
-        Err(_) => Ok(irnet::relays().swap_remove(0)),
+        Err(_) => Ok(None),
     }
 }
 
-fn ep() -> Result<iroh::endpoint::Builder> {
-    Ok(irnet::on(&[relay()?]))
+/// Where a peer is dialed: each relay it may be homed on.
+fn relays() -> Result<Vec<RelayUrl>> {
+    Ok(relay()?.map_or_else(irnet::relays, |r| vec![r]))
 }
 
 /// (peer's lane, peer's endpoint, versions taken)
@@ -417,7 +421,18 @@ pub async fn sync(
     dir: &Path,
     news: bool,
 ) -> Result<Vec<(String, Result<usize>)>> {
-    let (ep, relay) = (ep()?.alpns(alpns()).bind().await?, relay()?);
+    sync_at(dir, news, &relays()?).await
+}
+
+/// [`sync`], dialing each peer through every one of `relays`.
+async fn sync_at(
+    dir: &Path,
+    news: bool,
+    relays: &[RelayUrl],
+) -> Result<Vec<(String, Result<usize>)>> {
+    let ep = irnet::on(&relays[..1]).alpns(alpns()).bind().await?;
+    let via: Vec<_> =
+        relays.iter().cloned().map(TransportAddr::Relay).collect();
     let mut all = tokio::task::JoinSet::new();
     let mut out = vec![];
     for p in peers(dir) {
@@ -428,12 +443,12 @@ pub async fn sync(
             out.push((p.name, Err(e)));
             continue;
         };
-        let (ep, relay, dir) = (ep.clone(), relay.clone(), dir.to_path_buf());
+        let (ep, dir, via) = (ep.clone(), dir.to_path_buf(), via.clone());
         all.spawn(async move {
             let go = async {
-                // Direct where it was last met, and by the relay.
+                // Direct where it was last met, and by each relay.
                 let ip = p.at.iter().map(|a| TransportAddr::Ip(*a));
-                let at = EndpointAddr::from_parts(id, ip).with_relay_url(relay);
+                let at = EndpointAddr::from_parts(id, ip.chain(via));
                 let meet = async {
                     let o = ConnectOptions::new()
                         .with_additional_alpns(vec![ALPN6.into()]);
@@ -495,45 +510,57 @@ pub async fn serve(
         }
         _ => {}
     }
-    let ep = ep()?.secret_key(node).alpns(alpns()).bind().await?;
+    let r = relay()?;
+    let ep =
+        irnet::on(r.as_slice()).secret_key(node).alpns(alpns()).bind().await?;
+    // The lab's next relays while its first does not answer. Not spawned:
+    // aborted with this future, so the next server is alone with this key.
+    let fall = async {
+        if r.is_none() {
+            irnet::fallback(ep.clone()).await
+        }
+    };
     // Bounded work: handshakes before a proof (each 10 s at most), and
     // swaps after one, far above what a person's devices ask.
     use tokio::sync::Semaphore;
     let (pending, active) =
         (Arc::new(Semaphore::new(64)), Arc::new(Semaphore::new(16)));
-    while let Some(inc) = ep.accept().await {
-        let Ok(first) = pending.clone().try_acquire_owned() else {
-            inc.refuse();
-            continue;
-        };
-        let (dir, log, active) =
-            (dir.to_path_buf(), log.clone(), active.clone());
-        tokio::spawn(async move {
-            let ps = peers(&dir);
-            let psks: Vec<&[u8; 32]> = ps.iter().map(|p| &p.psk).collect();
-            let go = async {
-                let c = inc.await?;
-                let (i, tx, rx) = irnet::psk::accept(&c, &psks).await?;
-                drop(first);
-                let _busy = active
-                    .try_acquire_owned()
-                    .ok()
-                    .context("busy: sync later")?;
-                anyhow::Ok((i, swap(&dir, c.alpn() == ALPN, tx, rx).await?))
+    let serving = async {
+        while let Some(inc) = ep.accept().await {
+            let Ok(first) = pending.clone().try_acquire_owned() else {
+                inc.refuse();
+                continue;
             };
-            match timeout(SWAP, go).await {
-                Ok(Ok((i, (mailbox, id, n)))) => {
-                    learnt(&dir, &ps[i].name, Some(mailbox), id, vec![]);
-                    if n > 0 {
-                        wake(&dir, &ps[i].name).await;
+            let (dir, log, active) =
+                (dir.to_path_buf(), log.clone(), active.clone());
+            tokio::spawn(async move {
+                let ps = peers(&dir);
+                let psks: Vec<&[u8; 32]> = ps.iter().map(|p| &p.psk).collect();
+                let go = async {
+                    let c = inc.await?;
+                    let (i, tx, rx) = irnet::psk::accept(&c, &psks).await?;
+                    drop(first);
+                    let _busy = active
+                        .try_acquire_owned()
+                        .ok()
+                        .context("busy: sync later")?;
+                    anyhow::Ok((i, swap(&dir, c.alpn() == ALPN, tx, rx).await?))
+                };
+                match timeout(SWAP, go).await {
+                    Ok(Ok((i, (mailbox, id, n)))) => {
+                        learnt(&dir, &ps[i].name, Some(mailbox), id, vec![]);
+                        if n > 0 {
+                            wake(&dir, &ps[i].name).await;
+                        }
+                        log(&ps[i].name, Ok(n))
                     }
-                    log(&ps[i].name, Ok(n))
+                    Ok(Err(e)) => log("?", Err(e)),
+                    Err(_) => log("?", Err(anyhow!("timed out"))),
                 }
-                Ok(Err(e)) => log("?", Err(e)),
-                Err(_) => log("?", Err(anyhow!("timed out"))),
-            }
-        });
-    }
+            });
+        }
+    };
+    tokio::join!(fall, serving);
     Ok(())
 }
 
@@ -665,11 +692,11 @@ pub async fn unqr(text: &str, pw: &str) -> Result<Zeroizing<Vec<u8>>> {
 pub async fn give(
     got: &[u8],
 ) -> Result<(String, tokio::task::JoinHandle<pairir::End>)> {
-    pairir::give(&[relay()?], "pasa", got, None).await
+    pairir::give(relay()?.as_slice(), "pasa", got, None).await
 }
 
 pub async fn fetch(code: &str) -> Result<Zeroizing<Vec<u8>>> {
-    pairir::take(&[relay()?], "pasa", code.trim(), None).await
+    pairir::take(relay()?.as_slice(), "pasa", code.trim(), None).await
 }
 
 #[cfg(test)]
@@ -905,6 +932,38 @@ mod tests {
             std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
         f.unwrap().set_modified(then).unwrap();
         assert_eq!(unseen(&b), [("a".to_string(), 40)]);
+    }
+
+    /// A peer homed on the second relay, the first not answering (a network
+    /// that blocks it), is met there: each relay is dialed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn met_through_the_next_relay() {
+        use iroh_relay::server::{RelayConfig, Server, ServerConfig};
+        let mut cfg = ServerConfig::default();
+        cfg.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
+        let s = Server::spawn(cfg).await.unwrap();
+        let up: RelayUrl =
+            format!("http://{}/", s.http_addr().unwrap()).parse().unwrap();
+        let down: RelayUrl = "http://127.0.0.1:1/".parse().unwrap();
+        let d = crate::tests::dir("relays");
+        let (a, b) = (d.join("a"), d.join("b"));
+        Store::create(&a, b"pw", None).unwrap().put("x", b"1").unwrap();
+        pair(&a, "a", &b, "b");
+        let (psk, node) = (peers(&a)[0].psk, key(&a, "node").unwrap());
+        let ep = irnet::on(std::slice::from_ref(&up)).secret_key(node);
+        let ep = ep.alpns(alpns()).bind().await.unwrap();
+        timeout(Duration::from_secs(10), ep.online()).await.unwrap();
+        let a2 = a.clone();
+        let srv = tokio::spawn(async move {
+            let c = ep.accept().await.unwrap().await.unwrap();
+            let (_, tx, rx) = irnet::psk::accept(&c, &[&psk]).await.unwrap();
+            swap(&a2, c.alpn() == ALPN, tx, rx).await.unwrap();
+            c.closed().await;
+            ep.close().await;
+        });
+        let r = sync_at(&b, false, &[down, up]).await.unwrap();
+        assert!(matches!(&r[..], [(n, Ok(1..))] if n == "a"), "{r:?}");
+        srv.await.unwrap();
     }
 
     /// 70,000 names: past a stream's 2 MiB window.

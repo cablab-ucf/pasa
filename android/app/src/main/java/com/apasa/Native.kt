@@ -45,6 +45,8 @@ object Native {
     external fun serve(dir: String, on: Boolean)
     external fun join(dir: String, name: String, code: String, pw: String): String
     external fun sync(dir: String, news: Boolean): String
+    /** Android's context for native code: DNS as the network has it. */
+    external fun context(c: android.content.Context)
     external fun lane(dir: String): ByteArray
     external fun mailbox(dir: String, id: String)
     external fun wake(dir: String): String

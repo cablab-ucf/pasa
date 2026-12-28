@@ -60,6 +60,9 @@ eframe = { version = "0.37.0", default-features = false, features = ["glow", "wa
 # Window frame, which GNOME on Wayland leaves to the app.
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita-notitle"], optional = true }
 
+[dev-dependencies]
+iroh-relay = { version = "1.4", default-features = false, features = ["server", "tls-aws-lc-rs"] }
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process", "system"] }
 
