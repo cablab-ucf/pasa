@@ -856,11 +856,7 @@ fn main() -> Result<()> {
         ["unlink", l] => open()?.unlink(l)?,
         ["recover"] => {
             for v in open()?.excluded()? {
-                let at = humantime::format_rfc3339_seconds(
-                    std::time::UNIX_EPOCH
-                        + std::time::Duration::from_millis(v.ms),
-                );
-                println!("{}  {at}  {}", v.file, v.name);
+                println!("{}  {}  {}", v.file, pasa::stamp(v.ms), v.name);
             }
         }
         ["recover", f] => {
@@ -918,10 +914,7 @@ fn main() -> Result<()> {
         ["log", n] => {
             let s = open()?;
             for v in s.versions()?.into_iter().filter(|v| v.name == n) {
-                let t = std::time::UNIX_EPOCH
-                    + std::time::Duration::from_millis(v.ms);
-                let b = s.body(&v)?;
-                let t = humantime::format_rfc3339_seconds(t);
+                let (t, b) = (pasa::stamp(v.ms), s.body(&v)?);
                 println!("── {t}\n{}", String::from_utf8_lossy(&b));
             }
             return Ok(());
