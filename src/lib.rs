@@ -945,8 +945,7 @@ impl Store {
         x.heads = heads;
         let h = x.tips.get(HISTORY).and_then(|t| x.heads.get(&t.1));
         let h = h.and_then(|v| self.body(v).ok()).unwrap_or_default();
-        x.frozen =
-            h.chunks_exact(32).filter_map(|d| d.try_into().ok()).collect();
+        x.frozen = h.as_chunks().0.iter().copied().collect();
         Ok(x)
     }
 
@@ -1154,11 +1153,7 @@ impl Store {
         let size = fs::read_dir(&self.v).into_iter().flatten().flatten();
         let size: u64 =
             size.filter_map(|e| Some(e.metadata().ok()?.len())).sum();
-        let date = |ms: Option<u64>| {
-            let at = std::time::UNIX_EPOCH
-                + std::time::Duration::from_millis(ms.unwrap_or(0));
-            humantime::format_rfc3339_seconds(at).to_string()[..10].to_string()
-        };
+        let date = |ms: Option<u64>| stamp(ms.unwrap_or(0))[..10].to_string();
         let n = |n: usize| n.to_string();
         let mean = bits.iter().sum::<u32>() / bits.len().max(1) as u32;
         Ok(vec![
@@ -1583,8 +1578,22 @@ pub fn strength(pw: &str) -> u32 {
 
 /// UTC, as YYYY-MM-DD.
 pub fn today() -> String {
-    let now = humantime::format_rfc3339_seconds(SystemTime::now());
-    now.to_string()[..10].into()
+    let ms = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis());
+    stamp(ms as u64)[..10].into()
+}
+
+/// Milliseconds since 1970 as UTC, `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn stamp(ms: u64) -> String {
+    let (s, z) = (ms / 1000 % 86_400, ms / 86_400_000 + 719_468);
+    // Days to a date in years that begin in March (Hinnant).
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, (mp + 2) % 12 + 1);
+    let y = era * 400 + yoe + (m < 3) as u64;
+    let (h, min, s) = (s / 3600, s / 60 % 60, s % 60);
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
 }
 
 /// Binary search of a local HIBP file: `SHA1:COUNT` lines sorted by hash.
@@ -1818,6 +1827,17 @@ mod tests {
             .join(format!("pasa-{t}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn stamps_are_utc_dates() {
+        assert_eq!(stamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(stamp(951_782_399_999), "2000-02-28T23:59:59Z");
+        assert_eq!(stamp(951_782_400_000), "2000-02-29T00:00:00Z");
+        assert_eq!(stamp(951_868_800_000), "2000-03-01T00:00:00Z");
+        assert_eq!(stamp(1_798_675_200_000), "2026-12-31T00:00:00Z");
+        assert_eq!(stamp(4_107_542_399_000), "2100-02-28T23:59:59Z");
+        assert_eq!(stamp(4_107_542_400_000), "2100-03-01T00:00:00Z");
     }
 
     #[test]

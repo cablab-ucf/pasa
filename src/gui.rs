@@ -510,14 +510,12 @@ fn open_url(url: &str) {
 }
 
 fn day(days: u64) -> String {
-    let at = std::time::SystemTime::now() + Duration::from_secs(days * 86_400);
-    humantime::format_rfc3339_seconds(at).to_string()[..10].into()
+    let now = UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as u64);
+    pasa::stamp(now + days * 86_400_000)[..10].into()
 }
 
 fn date(ms: u64) -> String {
-    let at = UNIX_EPOCH + Duration::from_millis(ms);
-    let at = humantime::format_rfc3339_seconds(at).to_string();
-    at[..16].replace('T', " ")
+    pasa::stamp(ms)[..16].replace('T', " ")
 }
 
 fn grade(bits: u32) -> (&'static str, Color32) {
@@ -1770,12 +1768,8 @@ impl App {
             for e in &left {
                 ui.horizontal(|ui| {
                     ui.label(&e.name);
-                    let at = humantime::format_rfc3339_seconds(
-                        UNIX_EPOCH + Duration::from_millis(e.ms),
-                    );
-                    ui.label(
-                        RichText::new(at.to_string()).small().color(l.muted),
-                    );
+                    let at = pasa::stamp(e.ms);
+                    ui.label(RichText::new(at).small().color(l.muted));
                     let why = "An offline device's edit, or a revoked one's: \
                                take it back only if you know it";
                     if ui.small_button("Take back").on_hover_text(why).clicked()
@@ -1859,9 +1853,7 @@ impl App {
         (a, b) = (a.min(last), b.min(last));
         let stamp = |i: usize| {
             let ms = all.get(i).map_or(0, |v| v.0);
-            let at = UNIX_EPOCH + Duration::from_millis(ms);
-            let at = humantime::format_rfc3339_seconds(at).to_string();
-            at.trim_end_matches('Z').replace('T', "  ")
+            pasa::stamp(ms).trim_end_matches('Z').replace('T', "  ")
         };
         let rows = ScrollArea::vertical().id_salt("versions").max_height(190.0);
         rows.show(ui, |ui| {
