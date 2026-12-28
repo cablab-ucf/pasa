@@ -1829,6 +1829,21 @@ mod tests {
         d
     }
 
+    /// A version sealed by 0.4.18 (age 0.11): what an age bump must open.
+    #[test]
+    fn old_versions_open() {
+        let ct = "6167652d656e6372797074696f6e2e6f72672f76310a2d3e20736372\
+                  797074206d7161467678727542447245615949582f725441766720310a\
+                  49594b344b7753323733794c6f61754339544f7174654b33354a596c74\
+                  6a6279394e6430686c756832774d0a2d2d2d2031613948656441447244\
+                  6870695441317658584251545a72725069386365466849586a45425152\
+                  416e58300aa66384265b10bc3be041a9ae7e9a29b441166352f296e408\
+                  983ab598e864780783313ff1";
+        let ct = HEXLOWER.decode(ct.as_bytes()).unwrap();
+        assert_eq!(&open(&[7; 32], &ct).unwrap()[..], b"pasa");
+        assert!(open(&[8; 32], &ct).is_none());
+    }
+
     #[test]
     fn stamps_are_utc_dates() {
         assert_eq!(stamp(0), "1970-01-01T00:00:00Z");
